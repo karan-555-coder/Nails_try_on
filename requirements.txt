@@ -1,10 +1,14 @@
-fastapi>=0.104.0
-uvicorn[standard]>=0.24.0
-python-dotenv>=1.0.0
-opencv-python-headless>=4.8.0
-mediapipe==0.10.13
+# Pinned to the versions tested locally (Python 3.11). mediapipe 0.10.13 has no
+# wheels for newer Python, and mediapipe >= 0.10.30 drops the mp.solutions API
+# the server uses, so keep these exact.
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
+python-dotenv==1.2.4
+opencv-python-headless==4.11.0.86
+mediapipe==0.10.18
 numpy==1.26.4
-Pillow>=10.0.0
-aiofiles>=23.0.0
-python-multipart>=0.0.6
-shapely>=2.0
+protobuf==4.25.9
+Pillow==13.0.0
+aiofiles==25.1.0
+python-multipart==0.0.34
+shapely==2.2.0
