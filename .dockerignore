@@ -1,0 +1,10 @@
+# Never bake secrets or local tooling into the image
+.env
+.venv
+.git
+__pycache__/
+*.pyc
+experiments/
+.kilo
+.playwright-mcp
+.DS_Store

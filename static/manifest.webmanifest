@@ -1,0 +1,14 @@
+{
+  "name": "Virtual Nail Studio",
+  "short_name": "Nail Studio",
+  "description": "Try on nail art and extensions live on your own hand.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0d0d10",
+  "theme_color": "#0d0d10",
+  "icons": [
+    { "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

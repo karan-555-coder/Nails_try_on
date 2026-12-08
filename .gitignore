@@ -1,0 +1,8 @@
+__pycache__/
+.env
+.venv
+.kilo
+.DS_Store
+.playwright-mcp
+*.pyc
+.claude/

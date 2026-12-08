@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0d0d10">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Nail Studio">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+<link rel="apple-touch-icon" href="/static/icon.svg">
+<title>Nail Try-On</title>
+<link rel="modulepreload" href="/static/vendor/mediapipe/vision_bundle.js">
+<style>
+  :root {
+    --panel-w: 400px;
+    --sheet-h: 44vh;
+    --bg: #0d0d10;
+    --panel: #16161b;
+    --panel-2: #1f1f26;
+    --line: #2b2b34;
+    --text: #f2f2f5;
+    --muted: #9a9aa8;
+    --accent: #ff4f8b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  button { font: inherit; color: inherit; }
+
+  /* ---------- stage ---------- */
+  #stageWrap { position: fixed; left: 0; top: 0; right: var(--panel-w); bottom: 0; background: #000; overflow: hidden; }
+  #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+  .topbar { position: absolute; top: 14px; left: 14px; right: 14px; display: flex; gap: 10px; align-items: center; z-index: 5; pointer-events: none; }
+  .topbar > * { pointer-events: auto; }
+  .spacer { flex: 1; }
+  .icon-btn { width: 44px; height: 44px; border-radius: 50%; border: none; background: rgba(0,0,0,.55); color: #fff;
+    backdrop-filter: blur(8px); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .icon-btn:hover { background: rgba(0,0,0,.75); }
+  .hidden { display: none !important; }
+  .chip-stat { padding: 6px 10px; border-radius: 14px; background: rgba(0,0,0,.55); font-size: 12px; color: #cfcfd8; backdrop-filter: blur(8px); }
+
+  .hint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5; padding: 8px 14px; border-radius: 18px;
+    background: rgba(0,0,0,.6); backdrop-filter: blur(8px); font-size: 13px; color: #e8e8ee; white-space: nowrap; }
+
+  #home { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+    background: radial-gradient(1200px 600px at 50% 0%, #3a1426 0%, #0d0d10 60%); text-align: center; padding: 24px; }
+  #home h1 { margin: 0; font-size: clamp(28px, 4vw, 44px); letter-spacing: -0.5px; }
+  #home p { margin: 0; color: var(--muted); max-width: 460px; line-height: 1.5; }
+  .home-actions { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+  .big-btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 14px; border: 1px solid var(--line);
+    background: var(--panel-2); cursor: pointer; font-size: 15px; font-weight: 600; }
+  .big-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .big-btn:hover { filter: brightness(1.08); }
+  .home-stats { display: flex; gap: 22px; color: var(--muted); font-size: 13px; flex-wrap: wrap; justify-content: center; }
+  .home-stats b { display: block; color: var(--text); font-size: 20px; }
+
+  #loading { position: absolute; inset: 0; z-index: 7; display: none; align-items: center; justify-content: center; flex-direction: column; gap: 14px;
+    background: rgba(0,0,0,.55); font-size: 14px; color: #ddd; }
+  #loading.show { display: flex; }
+  .spinner { width: 42px; height: 42px; border-radius: 50%; border: 4px solid rgba(255,255,255,.25); border-top-color: #fff; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  #toast { position: absolute; top: 70px; left: 50%; transform: translateX(-50%); z-index: 8; padding: 10px 16px; border-radius: 12px;
+    background: rgba(20,20,24,.92); border: 1px solid var(--line); font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .25s; max-width: 90%; text-align: center; }
+  #toast.show { opacity: 1; }
+
+  /* ---------- panel ---------- */
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: var(--panel-w); background: var(--panel); border-left: 1px solid var(--line);
+    display: flex; flex-direction: column; z-index: 10; }
+  .sel { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; }
+  .sel canvas { width: 34px; height: 52px; flex-shrink: 0; }
+  .sel-text { min-width: 0; flex: 1; }
+  .sel-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sel-sub { color: var(--muted); font-size: 12px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sheet-toggle { display: none !important; }
+
+  .tabs { display: flex; padding: 8px 10px 0; gap: 4px; border-bottom: 1px solid var(--line); }
+  .tab { flex: 1; padding: 10px 6px; border: none; background: none; cursor: pointer; color: var(--muted); font-weight: 600; font-size: 13px;
+    border-bottom: 2px solid transparent; }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+
+  .pane { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  .pane.active { display: flex; }
+  .tools { padding: 10px 12px 6px; display: flex; flex-direction: column; gap: 8px; }
+  .search input { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); outline: none; }
+  .search input:focus { border-color: var(--accent); }
+  .small-btn { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; font-size: 12px; white-space: nowrap; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+  .chip { flex-shrink: 0; padding: 6px 11px; border-radius: 16px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; font-size: 12px; color: #d7d7e0; }
+  .chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .count { color: var(--muted); font-size: 12px; }
+
+  .grid { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 12px 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 8px; align-content: start; }
+  .card { border: 1px solid var(--line); background: var(--panel-2); border-radius: 12px; padding: 6px 4px; cursor: pointer; display: flex; flex-direction: column;
+    align-items: center; gap: 4px; min-width: 0; transition: border-color .12s, transform .12s; }
+  .card:hover { border-color: #4a4a58; transform: translateY(-1px); }
+  .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card canvas { width: 44px; height: 66px; }
+  .card .nm { font-size: 10.5px; line-height: 1.25; color: #cfcfd8; text-align: center; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; width: 100%; }
+  .card .sb { font-size: 9.5px; color: var(--muted); text-align: center; }
+  .sentinel { grid-column: 1 / -1; height: 1px; }
+
+  .section-title { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; padding: 12px 12px 4px; }
+  .seg { display: flex; gap: 6px; padding: 4px 12px; flex-wrap: wrap; }
+  .seg .chip { flex: 1; text-align: center; }
+  .slider-row { display: flex; gap: 10px; align-items: center; padding: 6px 12px 12px; font-size: 13px; color: #cfcfd8; }
+  .slider-row input { flex: 1; accent-color: var(--accent); }
+  .shape-grid { padding: 6px 12px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 8px; }
+  .scroll { overflow-y: auto; flex: 1; min-height: 0; }
+
+  /* ---------- touch & device basics ---------- */
+  @supports (height: 1dvh) { html, body { height: 100dvh; } }
+  html, body { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
+  button, .chip, .card, .tab { touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  .topbar { top: max(14px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left)); right: max(14px, env(safe-area-inset-right)); }
+  .hint { white-space: normal; max-width: calc(100% - 32px); text-align: center; bottom: max(18px, env(safe-area-inset-bottom)); }
+  #toast { top: calc(max(14px, env(safe-area-inset-top)) + 56px); }
+  #home { overflow-y: auto; }
+  .grid, .scroll, .chips { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  /* Hover lift only where there is a real pointer; on touch it sticks after a tap. */
+  @media (hover: none) {
+    .card:hover { transform: none; border-color: var(--line); }
+    .card.selected:hover { border-color: var(--accent); }
+    .icon-btn:hover { background: rgba(0,0,0,.55); }
+  }
+  /* Bigger touch targets for fingers. */
+  @media (pointer: coarse) {
+    .chip { padding: 8px 13px; font-size: 13px; }
+    .tab { padding: 12px 6px; }
+  }
+
+  /* ---------- tablets / small laptops ---------- */
+  @media (min-width: 861px) and (max-width: 1180px) { :root { --panel-w: 340px; } }
+  /* ---------- large desktops ---------- */
+  @media (min-width: 1700px) {
+    :root { --panel-w: 460px; }
+    .grid, .shape-grid { grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); }
+  }
+
+  /* ---------- phones (portrait) and narrow windows: bottom sheet ---------- */
+  @media (max-width: 860px) {
+    :root { --sheet-h: 46vh; }
+    #stageWrap { right: 0; bottom: var(--sheet-h); transition: bottom .25s ease; }
+    #panel { top: auto; left: 0; width: auto; height: var(--sheet-h); border-left: none; border-top: 1px solid var(--line); border-radius: 18px 18px 0 0;
+      padding-bottom: env(safe-area-inset-bottom); transition: height .25s ease; }
+    #panel::before { content: ""; position: absolute; top: 6px; left: 50%; width: 38px; height: 4px; margin-left: -19px; border-radius: 2px; background: #3a3a46; }
+    /* Collapsed: header + tabs + one swipeable row of designs, the rest is camera. */
+    body.collapsed { --sheet-h: calc(232px + env(safe-area-inset-bottom)); }
+    body.collapsed .tools { display: none; }
+    body.collapsed .sel { padding: 12px 14px 4px; }
+    body.collapsed .sel canvas { width: 26px; height: 40px; }
+    body.collapsed .tab { padding: 9px 6px; }
+    body.collapsed .grid .card { align-self: flex-start; }
+    body.collapsed .scroll { overflow-y: auto; }
+    .sheet-toggle { display: inline-flex !important; }
+    body.collapsed .sheet-toggle svg { transform: rotate(180deg); }
+    .sel { padding: 14px 14px 8px; touch-action: none; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); }
+    body.collapsed .grid { display: flex; overflow-x: auto; overflow-y: hidden; padding-bottom: 8px; }
+    body.collapsed .grid .card { flex: 0 0 72px; }
+    body.collapsed .search, body.collapsed .count { display: none; }
+    /* iOS zooms into inputs whose text is smaller than 16px. */
+    .search input { font-size: 16px; }
+    #home { gap: 18px; }
+    .home-actions { flex-direction: column; width: 100%; max-width: 340px; }
+    .big-btn { justify-content: center; width: 100%; }
+  }
+  @supports (height: 1dvh) { @media (max-width: 860px) { :root { --sheet-h: 46dvh; } } }
+
+  /* ---------- phones in landscape (wide but short): slim side panel ---------- */
+  @media (max-height: 560px) and (orientation: landscape) and (min-width: 561px) {
+    :root { --panel-w: min(42vw, 330px); }
+    #stageWrap { right: var(--panel-w); bottom: 0; }
+    #panel { top: 0; left: auto; right: 0; width: var(--panel-w); height: auto; padding-bottom: 0; padding-right: env(safe-area-inset-right);
+      border-radius: 0; border-top: none; border-left: 1px solid var(--line); }
+    #panel::before { display: none; }
+    .sheet-toggle { display: none !important; }
+    body.collapsed .grid { display: grid; overflow-x: hidden; overflow-y: auto; }
+    body.collapsed .search, body.collapsed .count { display: block; }
+    body.collapsed .tools { display: flex; }
+    .sel, body.collapsed .sel { padding: 8px 12px 6px; }
+    .sel canvas { height: 40px; width: 26px; }
+    .tools { padding: 6px 10px 4px; gap: 6px; }
+    .tab { padding: 8px 4px; font-size: 12px; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); }
+    #home { gap: 12px; padding: 12px; }
+    #home p, .home-stats { display: none; }
+    .home-actions { flex-direction: row; max-width: none; }
+    .big-btn { width: auto; padding: 10px 16px; }
+  }
+
+  /* On a phone's start screen the camera area gets the whole screen. */
+  @media (max-width: 860px), (max-height: 560px) and (orientation: landscape) {
+    body.home #stageWrap { right: 0; bottom: 0; }
+    body.home #panel { display: none; }
+  }
+
+  /* ---------- very small phones ---------- */
+  @media (max-width: 380px) {
+    .grid { grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); gap: 6px; padding: 6px 8px 12px; }
+    .tab { font-size: 12px; padding: 10px 2px; }
+    .small-btn { padding: 7px 8px; }
+    .icon-btn { width: 40px; height: 40px; }
+    .topbar { gap: 6px; }
+  }
+</style>
+</head>
+<body>
+  <div id="stageWrap">
+    <canvas id="stage"></canvas>
+    <video id="video" playsinline muted></video>
+
+    <div class="topbar">
+      <button class="icon-btn hidden" id="backBtn" title="Back" aria-label="Back">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+      </button>
+      <span class="chip-stat hidden" id="fps"></span>
+      <div class="spacer"></div>
+      <button class="icon-btn hidden" id="compareBtn" title="Hold to see bare nails" aria-label="Hold to compare">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg>
+      </button>
+      <button class="icon-btn hidden" id="switchBtn" title="Switch camera" aria-label="Switch camera">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16V4m0 0L3 8m4-4l4 4"/><path d="M17 8v12m0 0l4-4m-4 4l-4-4"/></svg>
+      </button>
+      <button class="icon-btn hidden" id="snapBtn" title="Save photo" aria-label="Save photo">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      </button>
+    </div>
+
+    <div class="hint hidden" id="hint">Show the back of your hand to the camera, fingers spread</div>
+
+    <div id="home">
+      <h1>Virtual Nail Studio</h1>
+      <p>Try on nail art and extensions live on your own hand. Tracking runs on your device, so the nails follow your fingers smoothly in real time.</p>
+      <div class="home-actions">
+        <button class="big-btn primary" id="startBtn">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          Live try-on
+        </button>
+        <button class="big-btn" id="uploadBtn">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          Upload a photo
+        </button>
+        <button class="big-btn" id="sampleBtn">Try a sample hand</button>
+      </div>
+      <div class="home-stats" id="homeStats"></div>
+    </div>
+
+    <div id="loading"><div class="spinner"></div><div id="loadingText">Loading…</div></div>
+    <div id="toast"></div>
+  </div>
+
+  <input type="file" id="fileInput" accept="image/*" class="hidden">
+
+  <aside id="panel">
+    <div class="sel">
+      <canvas id="selCanvas" width="68" height="104"></canvas>
+      <div class="sel-text">
+        <div class="sel-name" id="selName"></div>
+        <div class="sel-sub" id="selSub"></div>
+      </div>
+      <button class="small-btn" id="randomBtn" title="Pick a random look">Surprise me</button>
+      <button class="icon-btn sheet-toggle" id="sheetToggle" aria-label="Expand or collapse catalog" style="background:var(--panel-2)">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+    </div>
+    <div class="tabs">
+      <button class="tab active" data-pane="designs">Nail Art</button>
+      <button class="tab" data-pane="extensions">Extensions</button>
+      <button class="tab" data-pane="shape">Shape &amp; Length</button>
+    </div>
+
+    <section class="pane active" id="pane-designs">
+      <div class="tools">
+        <div class="search">
+          <input id="search" type="search" placeholder="Search: leopard, chrome, red, french…" autocomplete="off">
+        </div>
+        <div class="chips" id="catChips"></div>
+        <div class="count" id="designCount"></div>
+      </div>
+      <div class="grid" id="designGrid"></div>
+    </section>
+
+    <section class="pane" id="pane-extensions">
+      <div class="tools">
+        <div class="chips" id="extChips"></div>
+        <div class="count" id="extCount"></div>
+      </div>
+      <div class="grid" id="extGrid"></div>
+    </section>
+
+    <section class="pane" id="pane-shape">
+      <div class="scroll">
+        <div class="section-title">Length</div>
+        <div class="seg" id="lengthSeg"></div>
+        <div class="section-title">Shape</div>
+        <div class="shape-grid" id="shapeGrid"></div>
+        <div class="section-title">Polish coverage</div>
+        <div class="slider-row">
+          <input type="range" id="opacity" min="0.4" max="1" step="0.05">
+          <span id="opacityVal"></span>
+        </div>
+      </div>
+    </section>
+  </aside>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
