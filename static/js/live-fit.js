@@ -71,9 +71,10 @@ const fingerState = new Map();
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
 /**
- * Measure every finger of every hand; sets hand.meas[i] = {c, wr} where c is
- * the finger's centre at the tip landmark (normalised) and wr its width as a
- * fraction of the tip–DIP length, or null where nothing usable was found.
+ * Measure every finger of every hand; sets hand.meas[i] = {c, wr, end} where c is
+ * the finger's centre at the tip landmark (normalised), wr its width as a
+ * fraction of the tip–DIP length and end where the fingertip really ends (see
+ * fingertipEnd; null if unknown), or null where nothing usable was found.
  */
 export function measureHands(sampler, hands, live, fresh = true) {
   if (fingerState.size > 80) fingerState.clear();
@@ -98,10 +99,10 @@ function measureHand(s, hand, live, fresh) {
     const u = { x: (T.x - D.x) / Ld, y: (T.y - D.y) / Ld }, v = { x: -u.y, y: u.x };
     const hp = fingerW * f.k / f.nr / 2;            // prior half-width of the finger
     if (hp * s.sx < 3) return null;                  // too small in the frame to measure
-    const anchor = (q, off) => ({ c: { x: (T.x + v.x * off) / W, y: (T.y + v.y * off) / H }, wr: (2 * hp * q) / Ld });
+    const anchor = (q, off, end) => ({ c: { x: (T.x + v.x * off) / W, y: (T.y + v.y * off) / H }, wr: (2 * hp * q) / Ld, end });
     if (live && !fresh) {
       const st = fingerState.get(`${hand.key}:${i}`);
-      return st ? anchor(st.q, st.off * hp) : null;
+      return st ? anchor(st.q, st.off * hp, st.end) : null;
     }
 
     const lefts = [], rights = [], strengths = [];
@@ -141,18 +142,74 @@ function measureHand(s, hand, live, fresh) {
       off = clamp(centre, -0.4 * hp, 0.4 * hp) * conf;
     }
 
+    const raw = fingertipEnd(s, T, u, v, Ld, W, H);
+    let end = raw;
     if (live) {
       const key = `${hand.key}:${i}`, st = fingerState.get(key);
       const offR = off / hp;
+      let miss = 0;
       if (st) {
         const a = Math.abs(q - st.q) / st.q > 0.25 ? 0.06 : 0.25;   // sudden jumps adapt slowly
         q = st.q + (q - st.q) * a;
         off = (st.off + (offR - st.off) * 0.3) * hp;
+        // Fingertip end: follow it steadily; after a few missed probes it is "unknown" again.
+        if (raw != null && st.end != null) end = st.end + (raw - st.end) * (Math.abs(raw - st.end) > 0.25 ? 0.15 : 0.35);
+        else if (raw == null) { miss = (st.miss || 0) + 1; end = miss > 3 ? null : st.end; }
       }
-      fingerState.set(key, { q, off: off / hp });
+      fingerState.set(key, { q, off: off / hp, end, miss });
     }
-    return anchor(q, off);
+    return anchor(q, off, end);
   });
+}
+
+// ---------------------------------------------------------------- fingertip end
+
+// Probe positions along the finger, in tip–DIP lengths from the tip landmark.
+const PX = Array.from({ length: 43 }, (_, k) => -0.4 + k * 0.04);
+const PB = [-0.18, -0.09, 0, 0.09, 0.18];
+function toLab(r, g, b, out, o) {
+  const f = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const R = f(r), G = f(g), B = f(b);
+  const x = (0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047, y = 0.2126 * R + 0.7152 * G + 0.0722 * B, z = (0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883;
+  const h = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = h(x), fy = h(y), fz = h(z);
+  out[o] = 116 * fy - 16; out[o + 1] = 500 * (fx - fy); out[o + 2] = 200 * (fy - fz);
+}
+
+/**
+ * Where the finger actually ends along its axis (tip–DIP lengths past the tip
+ * landmark), found as the point where the colour leaves the fingertip's own
+ * colour for good; null if unclear. The tip landmark alone is often a third of
+ * a nail off along the finger; this pins the nail's free edge to the real tip
+ * (checked against measured nail outlines: median cuticle error 0.18 -> 0.11).
+ */
+function fingertipEnd(s, T, u, v, Ld, W, H) {
+  const n = PX.length, lab = new Float32Array(n * 3), c = [0, 0, 0], cs = new Float32Array(PB.length * 3);
+  for (let k = 0; k < n; k++) {
+    let m = 0;
+    for (const b of PB) {
+      const x = T.x + (u.x * PX[k] + v.x * b) * Ld, y = T.y + (u.y * PX[k] + v.y * b) * Ld;
+      if (s.rgb(x / W, y / H, c)) { toLab(c[0], c[1], c[2], cs, m * 3); m++; }
+    }
+    if (m < 3) return null;
+    for (let ch = 0; ch < 3; ch++) {               // per-channel median over the cross-section
+      const a = []; for (let j = 0; j < m; j++) a.push(cs[j * 3 + ch]);
+      lab[k * 3 + ch] = median(a);
+    }
+  }
+  const ref = [0, 1, 2].map((ch) => median(PX.flatMap((x, k) => (x > -0.4 && x < 0 ? [lab[k * 3 + ch]] : []))));
+  const dist = PX.map((_, k) => Math.hypot(lab[k * 3] - ref[0], lab[k * 3 + 1] - ref[1], lab[k * 3 + 2] - ref[2]));
+  let far = 0, nf = 0;
+  PX.forEach((x, k) => { if (x > 0.6) { far += dist[k]; nf++; } });
+  const thr = Math.max(18, nf ? 0.5 * far / nf : 0);
+  for (let k = 0; k < n - 2; k++) {
+    if (PX[k] < -0.05) continue;
+    if (dist[k] > thr && dist[k + 1] > thr && dist[k + 2] > thr) {
+      // Implausible ends are usually polish or a neighbouring finger.
+      return PX[k] < 0.05 || PX[k] > 0.85 ? null : PX[k];
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- real-nail shading

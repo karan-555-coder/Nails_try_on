@@ -30,6 +30,7 @@ export const FINGERS = [
   { tip: 20, dip: 19, pip: 18, mcp: 17, k: 0.57, nl: 0.58, nr: 0.74 }, // pinky
 ];
 const CUTICLE_BACK = 0.34;   // cuticle sits this far (× tip–DIP length) behind the tip landmark
+const TIP_END = 0.32;        // ...when the finger ends this far past it (median over measured nail outlines)
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
 // ---------------------------------------------------------------- One Euro filter
@@ -507,9 +508,12 @@ export function placeNails(hand, map, W = 1, H = 1) {
     }
     // Nails turned sideways look narrower.
     const w = fingerWid * f.nr * (0.6 + 0.4 * clamp01(Math.abs(facing) * 1.3));
-    // The nail plate is roughly centred on the tip landmark.
+    // The nail plate is roughly centred on the tip landmark; where the real
+    // fingertip end was found in the frame, the nail is slid along the finger
+    // so its free edge sits there (see fingertipEnd in live-fit.js).
     const nailLen = Ld * f.nl;
-    const base = { x: T.x - u.x * Ld * CUTICLE_BACK, y: T.y - u.y * Ld * CUTICLE_BACK };
+    const back = m?.end != null ? CUTICLE_BACK - 0.8 * (m.end - TIP_END) : CUTICLE_BACK;
+    const base = { x: T.x - u.x * Ld * back, y: T.y - u.y * Ld * back };
     out.push({ finger: i, base, u, w, nailLen, alpha, facing, forced, tuck, cx: base.x + u.x * nailLen * 0.5, cy: base.y + u.y * nailLen * 0.5 });
   });
   return out;
