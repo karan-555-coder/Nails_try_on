@@ -43,7 +43,7 @@ const stageWrap = $('stageWrap');
 const stage = $('stage');
 const sctx = stage.getContext('2d', { alpha: false });
 const video = $('video');
-const cache = new TextureCache(90);
+const cache = new TextureCache(160);
 
 let tracker = null;
 let trackerPromise = null;
@@ -153,15 +153,17 @@ function renderFrame(src, sw, sh, fit, mirrored, hands, live = false) {
   lastView = { map, unmap, sw, sh };
   if (state.compare) return;
 
-  if (!live || frameNo++ % 3 === 0) {
+  // Reading pixels back from the GPU stalls it (and the hand tracker shares the
+  // GPU), so live mode does all its reads together on one frame in four: scene
+  // light, and each real finger's width / centre line plus the frame for nail
+  // shading. In between, the smoothed finger fit and shading are reused,
+  // re-anchored to the landmarks.
+  freshFrame = !live || frameNo++ % 4 === 0 || !sampler.data;
+  if (freshFrame) {
     sampleLight(src, sw, sh);
-    if (!live || frameNo % 15 === 1) updateTint(live);
+    if (!live || frameNo % 16 === 1) updateTint(live);
+    sampler.capture(src, sw, sh, hands, live ? 320 : 640);
   }
-  // Measure each real finger (width, centre line) and keep the frame for nail shading.
-  // Live: read pixels back every other frame (the slow part); in between, the
-  // smoothed finger fit and nail shading are reused, re-anchored to the landmarks.
-  freshFrame = !live || frameNo % 2 === 0 || !sampler.data;
-  if (freshFrame) sampler.capture(src, sw, sh, hands, live ? 320 : 640);
   measureHands(sampler, hands, live, freshFrame);
   drawNails(hands, map, unmap, sw, sh, live, s);
 }
@@ -254,6 +256,10 @@ function steadyNail(hand, n) {
     n.palmSide = p?.palmSide ? n.facing < -0.35 : n.facing < -0.5;
     n.alpha = hand.fade ?? 1;
   }
+  // Finger curled into a fist: its nail faces the palm and is hidden. Hysteresis
+  // so a half-bent finger doesn't flicker; the alpha easing below fades it.
+  const tucked = !n.forced && (p?.tucked ? n.tuck > 0.35 : n.tuck > 0.65);
+  if (tucked) n.alpha = 0;
   if (p) {
     // Big real changes (finger moved closer) are followed quickly, jitter slowly.
     const rw = Math.abs(n.w - p.w) / p.w, a = rw > 0.2 ? 0.5 : 0.22;
@@ -263,7 +269,7 @@ function steadyNail(hand, n) {
     n.nailLen = L;
     n.alpha = p.alpha + (n.alpha - p.alpha) * 0.5;
   }
-  nailState.set(k, { w: n.w, nailLen: n.nailLen, alpha: n.alpha, palmSide: !!n.palmSide });
+  nailState.set(k, { w: n.w, nailLen: n.nailLen, alpha: n.alpha, palmSide: !!n.palmSide, tucked });
 }
 
 function drawNails(hands, map, unmap, sw, sh, live, srcScale = 1) {
@@ -277,11 +283,13 @@ function drawNails(hands, map, unmap, sw, sh, live, srcScale = 1) {
   for (const hand of hands) {
     for (const n of placeNails(hand, map, sw, sh)) {
       if (live) steadyNail(hand, n);
+      else if (!n.poly && !n.forced && n.tuck > 0.5) continue;   // photo: finger curled into a fist
       else if (!n.poly && !n.forced && n.facing !== undefined && n.facing < -0.5) { n.palmSide = true; n.alpha = hand.fade ?? 1; }
       if (n.alpha < 0.02) continue;
       // Texture resolution follows the nail's on-screen size so it's never upscaled soft.
       const res = n.w > 96 * 2.3 ? 3 : n.w > 96 * 1.3 ? 2 : 1;
-      const tex = cache.get(state.design, state.shape.id, ext, n.finger, state.extType, { res, tint, sheer: live ? 1 : undefined, bold: live });
+      const texOpts = { res, tint, sheer: live ? 1 : undefined, bold: live };
+      const tex = cache.get(state.design, state.shape.id, ext, n.finger, state.extType, texOpts);
       const g = tex.geo;
       const lx = n.w / g.W, ly = n.nailLen / g.natY;
       const v = { x: -n.u.y, y: n.u.x };
@@ -290,7 +298,7 @@ function drawNails(hands, map, unmap, sw, sh, live, srcScale = 1) {
         x0 = Math.min(x0, px); y0 = Math.min(y0, py); x1 = Math.max(x1, px); y1 = Math.max(y1, py);
       }
       wSum += n.w; count++;
-      items.push({ hand, n, tex, g, lx, ly, v });
+      items.push({ hand, n, tex, texOpts, g, lx, ly, v });
     }
   }
   if (!items.length) return;
@@ -303,7 +311,8 @@ function drawNails(hands, map, unmap, sw, sh, live, srcScale = 1) {
 
   yctx.setTransform(1, 0, 0, 1, 0, 0);
   yctx.clearRect(bx, by, bw, bh);
-  for (const { hand, n, tex, g, lx, ly, v } of items) {
+  for (const { hand, n, tex: baseTex, texOpts, g, lx, ly, v } of items) {
+    let tex = baseTex;
     // Match the scene brightness at this fingertip.
     const c = unmap(n.cx, n.cy);
     // Live: webcams expose for the face/room, so a dim fingertip would make the
@@ -322,9 +331,17 @@ function drawNails(hands, map, unmap, sw, sh, live, srcScale = 1) {
     // Photo: a touch less contrast/saturation so the polish sits in the picture.
     // Palm-side tips show the underside of the extension, which is in shade.
     if (n.palmSide) light *= 0.82;
-    const filter = live
-      ? `brightness(${light.toFixed(2)}) contrast(1.1) saturate(1.3)`
-      : `brightness(${light.toFixed(2)}) contrast(0.93) saturate(0.94)`;
+    let filter;
+    if (live) {
+      // Baked into a cached texture (light in 0.04 steps): a per-frame ctx.filter
+      // on every nail takes GPU time away from the hand tracker.
+      const q = (Math.round(light / 0.04) * 0.04).toFixed(2);
+      tex = cache.get(state.design, state.shape.id, ext, n.finger, state.extType,
+        { ...texOpts, filter: `brightness(${q}) contrast(1.1) saturate(1.3)` });
+      filter = 'none';
+    } else {
+      filter = `brightness(${light.toFixed(2)}) contrast(0.93) saturate(0.94)`;
+    }
     if (n.poly && n.poly.length > 2) {
       // Underlay: a slightly wider copy started just behind the cuticle, clipped
       // to the real nail, so no sliver of bare nail shows at its corners or sides.
@@ -476,19 +493,54 @@ async function startCamera() {
   }
 }
 
+// Recent camera frames. Hand detection finishes some time after the frame it ran
+// on; showing the camera that much later, with landmarks interpolated to each
+// shown frame's own time, keeps the nails on the fingers instead of trailing them.
+const RING = 10;
+const ring = Array.from({ length: RING }, () => ({ cv: document.createElement('canvas'), t: -1 }));
+let ringHead = 0, shownT = 0, delayMs = 0;
+
+function pushFrame(now) {
+  const f = ring[ringHead];
+  ringHead = (ringHead + 1) % RING;
+  if (f.cv.width !== video.videoWidth || f.cv.height !== video.videoHeight) {
+    f.cv.width = video.videoWidth; f.cv.height = video.videoHeight;
+  }
+  f.cv.getContext('2d', { alpha: false }).drawImage(video, 0, 0);
+  f.t = now;
+}
+
+/** The newest buffered frame taken at or before `t` (the oldest one if none is). */
+function frameAt(t) {
+  let best = null, oldest = null;
+  for (const f of ring) {
+    if (f.t < 0) continue;
+    if (!oldest || f.t < oldest.t) oldest = f;
+    if (f.t <= t && (!best || f.t > best.t)) best = f;
+  }
+  return best || oldest;
+}
+
 function runCameraLoop() {
   const token = ++loopToken;
   const rvfc = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
   let lastVideoTime = -1;
+  for (const f of ring) f.t = -1;
+  shownT = 0; delayMs = 0;
 
   const step = () => {
     if (token !== loopToken) return;
     if (video.readyState >= 2 && video.videoWidth && (rvfc || video.currentTime !== lastVideoTime)) {
       lastVideoTime = video.currentTime;
       const now = performance.now();
+      pushFrame(now);
       tracker.pump(video, now);                 // starts detection in the worker if it's idle
-      const hands = tracker.handsAt(now);       // latest smoothed + motion-predicted landmarks
-      renderFrame(video, video.videoWidth, video.videoHeight, 'cover', mirror, hands, true);
+      // Ease toward the wanted delay so the picture never stutters or runs backwards.
+      delayMs += (tracker.displayDelayMs() - delayMs) * 0.05;
+      const frame = frameAt(Math.max(shownT, now - delayMs));
+      shownT = frame.t;
+      const hands = tracker.handsAt(frame.t);   // landmarks at the moment this frame was taken
+      renderFrame(frame.cv, frame.cv.width, frame.cv.height, 'cover', mirror, hands, true);
 
       // hint when no hand is visible for a moment
       if (hands.length) noHandSince = null; else noHandSince ??= now;

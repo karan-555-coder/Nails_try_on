@@ -1,10 +1,12 @@
 // Hand tracking for the try-on.
 //
 // Detection runs in a Web Worker (MediaPipe Tasks, GPU) on a downscaled copy of
-// each camera frame, so the page never waits for it: every camera frame is drawn
-// immediately with the latest landmarks, smoothed (One Euro filter) and projected
-// forward by their velocity to cover the detection latency. If workers are not
-// usable, the same API runs detection on the main thread instead.
+// each camera frame, so the page never waits for it. Landmarks are smoothed (One
+// Euro filter) and can be asked for at any time: between two detections they are
+// interpolated, past the latest one projected forward by their velocity. The
+// camera view is shown slightly delayed (see displayDelayMs) so that almost every
+// frame falls between two detections and the nails stay glued to the fingers.
+// If workers are not usable, the same API runs detection on the main thread instead.
 
 const VENDOR = new URL('../vendor/', import.meta.url).href;
 const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35';
@@ -56,7 +58,7 @@ class OneEuro {
 
 class HandSmoother {
   constructor() {
-    this.f = Array.from({ length: 21 * 3 }, (_, i) => (i % 3 === 2 ? new OneEuro(0.8, 1.5) : new OneEuro(1.2, 6)));
+    this.f = Array.from({ length: 21 * 3 }, (_, i) => (i % 3 === 2 ? new OneEuro(0.8, 1.5) : new OneEuro(1.2, 20)));
   }
   apply(lms, t) {
     return lms.map((p, i) => ({
@@ -128,6 +130,8 @@ class HandFilter {
           return m > cap ? { x: nx / m * cap, y: ny / m * cap } : { x: nx, y: ny };
         });
       }
+      // Keep the previous detection: frames shown between the two are interpolated.
+      tr.prev = tr.lms && t > tr.t ? { lms: tr.lms, t: tr.t } : tr.prev;
       Object.assign(tr, { lms: sm, t, seen: t, score: h.score, palm: p });
     });
     for (const [key, tr] of this.tracks) {
@@ -146,12 +150,21 @@ class HandFilter {
       const fadeIn = clamp01((now - tr.born) / FADE_IN);
       const fade = fadeOut * (fadeIn * fadeIn * (3 - 2 * fadeIn));
       if (fade <= 0) continue;
-      // Predict forward only over the detection latency; a hand that has not been
-      // seen for a while is held still instead of drifting off.
-      const lead = lost ? 0 : Math.min(MAX_LEAD, Math.max(0, now - tr.t));
-      const lms = tr.vel && lead > 0
-        ? tr.lms.map((q, i) => ({ x: q.x + tr.vel[i].x * lead, y: q.y + tr.vel[i].y * lead, z: q.z }))
-        : tr.lms;
+      let lms = tr.lms;
+      const pv = tr.prev;
+      if (pv && now < tr.t && now > pv.t - 0.05 && tr.t - pv.t < 0.5) {
+        // Between the last two detections: interpolate (exact for steady motion).
+        const a = clamp01((now - pv.t) / (tr.t - pv.t));
+        lms = tr.lms.map((q, i) => {
+          const o = pv.lms[i];
+          return { x: o.x + (q.x - o.x) * a, y: o.y + (q.y - o.y) * a, z: o.z + (q.z - o.z) * a };
+        });
+      } else {
+        // Past the latest detection: predict forward a little; a hand that has not
+        // been seen for a while is held still instead of drifting off.
+        const lead = lost ? 0 : Math.min(MAX_LEAD, Math.max(0, now - tr.t));
+        if (tr.vel && lead > 0) lms = tr.lms.map((q, i) => ({ x: q.x + tr.vel[i].x * lead, y: q.y + tr.vel[i].y * lead, z: q.z }));
+      }
       out.push({ key, label: tr.label, lms, fade });
     }
     return out;
@@ -258,7 +271,19 @@ export class HandTracker {
     this.busy = false;
     this.backend = null;
     this.delegate = null;
-    this.detectMs = 0;
+    this.detectMs = 0;       // smoothed time from frame to landmarks
+    this.gapMs = 0;          // smoothed time between detected frames
+    this.lastFrameMs = null;
+  }
+
+  /**
+   * How far behind real time the camera view should be shown so that nearly
+   * every displayed frame lies between two detections (latency + one gap).
+   * Capped so a slow device never shows a visibly late picture.
+   */
+  displayDelayMs() {
+    if (!this.detectMs) return 0;
+    return Math.min(220, this.detectMs + (this.gapMs || this.detectMs) * 0.8);
   }
 
   async init(onStatus = () => {}) {
@@ -277,7 +302,7 @@ export class HandTracker {
     }
   }
 
-  reset() { this.filter.reset(); }
+  reset() { this.filter.reset(); this.lastFrameMs = null; }
 
   /**
    * Called once per camera frame. Starts a detection on this frame if the
@@ -295,6 +320,11 @@ export class HandTracker {
         this.filter.update(hands, nowMs / 1000);
         const ms = performance.now() - t0;
         this.detectMs = this.detectMs ? this.detectMs * 0.8 + ms * 0.2 : ms;
+        if (this.lastFrameMs !== null) {
+          const gap = Math.min(500, nowMs - this.lastFrameMs);
+          this.gapMs = this.gapMs ? this.gapMs * 0.8 + gap * 0.2 : gap;
+        }
+        this.lastFrameMs = nowMs;
       })
       .catch((e) => console.warn('detect failed', e))
       .finally(() => { this.busy = false; });
@@ -326,6 +356,49 @@ const dot3 = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
 const norm3 = (a) => { const l = Math.hypot(a.x, a.y, a.z) || 1; return { x: a.x / l, y: a.y / l, z: a.z / l }; };
 const scale3 = (a, s) => ({ x: a.x * s, y: a.y * s, z: a.z * s });
 const add3 = (a, b) => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z });
+const smoothstep = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+/**
+ * How tucked away each nail is, 0 (visible) .. 1 (hidden), thumb first.
+ *
+ * Fingers: in a fist a finger is bent sharply and its tip folds back behind its
+ * own middle knuckle, so the nail faces the palm and can't be seen, whichever
+ * side the fist is viewed from. A finger curled the other way, tip toward the
+ * camera ("looking at my nails"), is just as bent but its tip is in front of the
+ * knuckle, and its nail stays visible. (MediaPipe on the sample photos: the
+ * nail-check pose curls 121-142 deg with the tip 0.33-0.77 bone lengths in front
+ * of the PIP knuckle.) Inside a fist, any clearly bent finger counts as tucked
+ * too, since the depth of a hidden fingertip is the least reliable landmark.
+ *
+ * Thumb: hidden only in a fist when its tip lies on the curled fingers and not in
+ * front of them (fist seen from the back: thumb wrapped round the far side).
+ * A thumbs-up keeps its nail (tip far from the fingers: 1.35 palm lengths in a
+ * user's screenshot vs 0.27 for the closed fist; open-hand samples >= 0.66).
+ */
+export function tuckedFingers(hand, W, H) {
+  const L = hand.lms;
+  const curls = [], tucks = [0];
+  FINGERS.forEach((f, i) => {
+    if (i === 0) return;
+    const base = v3(L[f.pip], L[f.mcp], W, H), tip = v3(L[f.tip], L[f.dip], W, H);
+    const cos = dot3(base, tip) / ((Math.hypot(base.x, base.y, base.z) * Math.hypot(tip.x, tip.y, tip.z)) || 1);
+    const curl = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
+    const bone = Math.hypot(base.x, base.y) || 1;
+    const behind = (L[f.tip].z - L[f.pip].z) * W / bone;   // > 0: tip farther from the camera than the PIP knuckle
+    curls[i] = curl;
+    tucks.push(smoothstep(80, 105, curl) * smoothstep(-0.2, 0.05, behind));
+  });
+  const fist = (tucks[1] + tucks[2] + tucks[3] + tucks[4]) / 4;
+  for (let i = 1; i < 5; i++) if (curls[i] > 70) tucks[i] = Math.max(tucks[i], smoothstep(0.4, 0.7, fist));
+
+  const px = (i) => ({ x: L[i].x * W, y: L[i].y * H, z: L[i].z * W });
+  const palm = Math.hypot(px(0).x - px(9).x, px(0).y - px(9).y) || 1;
+  const T = px(4), c = [6, 10, 14, 18].reduce((s, i) => ({ x: s.x + px(i).x / 4, y: s.y + px(i).y / 4 }), { x: 0, y: 0 });
+  const near = Math.hypot(T.x - c.x, T.y - c.y) / palm;             // thumb tip to the curled fingers
+  const behind = (T.z - (px(6).z + px(10).z) / 2) / palm;            // > 0: thumb tip behind them
+  tucks[0] = smoothstep(0.4, 0.7, fist) * (1 - smoothstep(0.45, 0.65, near)) * smoothstep(-0.15, 0, behind);
+  return tucks;
+}
 
 /**
  * Direction each nail faces, per finger, as unit 3D vectors (camera looks
@@ -370,6 +443,7 @@ export function placeNails(hand, map, W = 1, H = 1) {
   const palmL = len(sub(P[0], P[9]));
   const fingerW = Math.max(palmW * 0.25, palmL * 0.2);
   const normals = nailNormals(hand, W, H);
+  const tucked = tuckedFingers(hand, W, H);
   const fade = hand.fade ?? 1;
 
   const out = [];
@@ -414,6 +488,7 @@ export function placeNails(hand, map, W = 1, H = 1) {
     // The 3D facing estimate is noisy (especially on webcams), so the cut-off is
     // lenient: only nails clearly turned away are hidden.
     const alpha = forced ? fade : clamp01((facing + 0.25) / 0.12) * fade;
+    const tuck = forced ? 0 : tucked[i];       // curled into a fist (see tuckedFingers)
     // Real finger width and centre line, measured from the frame (live-fit.js)
     // when available; otherwise estimated from the palm.
     const m = hand.meas?.[i];
@@ -435,7 +510,7 @@ export function placeNails(hand, map, W = 1, H = 1) {
     // The nail plate is roughly centred on the tip landmark.
     const nailLen = Ld * f.nl;
     const base = { x: T.x - u.x * Ld * CUTICLE_BACK, y: T.y - u.y * Ld * CUTICLE_BACK };
-    out.push({ finger: i, base, u, w, nailLen, alpha, facing, forced, cx: base.x + u.x * nailLen * 0.5, cy: base.y + u.y * nailLen * 0.5 });
+    out.push({ finger: i, base, u, w, nailLen, alpha, facing, forced, tuck, cx: base.x + u.x * nailLen * 0.5, cy: base.y + u.y * nailLen * 0.5 });
   });
   return out;
 }

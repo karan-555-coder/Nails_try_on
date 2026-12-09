@@ -1071,10 +1071,23 @@ export function renderNailTexture(design, shapeId, ext, finger = 1, extType = nu
 export class TextureCache {
   constructor(max = 80) { this.max = max; this.map = new Map(); }
   get(design, shapeId, ext, finger, extType, opts = {}) {
-    const key = `${design.id}|${shapeId}|${ext}|${finger}|${extType?.id || ''}|${opts.res || 1}|${opts.tint || ''}|${opts.sheer ?? ''}|${opts.bold ? 1 : 0}`;
+    const key = `${design.id}|${shapeId}|${ext}|${finger}|${extType?.id || ''}|${opts.res || 1}|${opts.tint || ''}|${opts.sheer ?? ''}|${opts.bold ? 1 : 0}|${opts.filter || ''}`;
     let t = this.map.get(key);
     if (t) { this.map.delete(key); this.map.set(key, t); return t; }
-    t = renderNailTexture(design, shapeId, ext, finger, extType, opts);
+    if (opts.filter) {
+      // A CSS filter baked in once, instead of applying ctx.filter every frame
+      // (a per-draw filter costs GPU time the hand tracker needs).
+      const { filter, ...rest } = opts;
+      const base = this.get(design, shapeId, ext, finger, extType, rest);
+      t = document.createElement('canvas');
+      t.width = base.width; t.height = base.height;
+      const c = t.getContext('2d');
+      c.filter = filter;
+      c.drawImage(base, 0, 0);
+      t.geo = base.geo; t.res = base.res;
+    } else {
+      t = renderNailTexture(design, shapeId, ext, finger, extType, opts);
+    }
     this.map.set(key, t);
     if (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
     return t;

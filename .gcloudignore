@@ -1,0 +1,14 @@
+# Files excluded from `gcloud run deploy --source` uploads.
+# Never upload secrets or local tooling.
+.gcloudignore
+.git
+.gitignore
+.env
+.venv/
+__pycache__/
+*.pyc
+experiments/
+.kilo
+.playwright-mcp
+.claude/
+.DS_Store
