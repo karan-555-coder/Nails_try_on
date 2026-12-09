@@ -490,6 +490,27 @@ export function placeNails(hand, map, W = 1, H = 1) {
     // lenient: only nails clearly turned away are hidden.
     const alpha = forced ? fade : clamp01((facing + 0.25) / 0.12) * fade;
     const tuck = forced ? 0 : tucked[i];       // curled into a fist (see tuckedFingers)
+    const turn = 0.6 + 0.4 * clamp01(Math.abs(facing) * 1.3);   // nails turned sideways look narrower
+
+    // Live calibration (live-calib.js): this nail's real cuticle, free edge,
+    // centre line and width were measured once on this finger; place it from
+    // that fixed fit rather than estimating it again every frame.
+    const cal = hand.cal?.[i];
+    if (cal) {
+      const Ls = hand.lms, ts = { x: Ls[f.tip].x * W, y: Ls[f.tip].y * H };
+      const ds = { x: Ls[f.dip].x * W, y: Ls[f.dip].y * H };
+      const ls = Math.hypot(ts.x - ds.x, ts.y - ds.y) || 1;
+      const us = { x: (ts.x - ds.x) / ls, y: (ts.y - ds.y) / ls }, vs = { x: -us.y, y: us.x };
+      const at = (a) => map({ x: (ts.x + (us.x * a + vs.x * cal.cen) * ls) / W, y: (ts.y + (us.y * a + vs.y * cal.cen) * ls) / H });
+      const base = at(cal.cut), F = at(cal.free), dd = sub(F, base), nailLen = len(dd);
+      if (nailLen >= 2) {
+        const uc = { x: dd.x / nailLen, y: dd.y / nailLen };
+        const w = fingerW * f.k * turn * cal.kw;
+        out.push({ finger: i, base, u: uc, w, nailLen, alpha, facing, forced, tuck, calibrated: true, cx: (base.x + F.x) / 2, cy: (base.y + F.y) / 2 });
+        return;
+      }
+    }
+
     // Real finger width and centre line, measured from the frame (live-fit.js)
     // when available; otherwise estimated from the palm.
     const m = hand.meas?.[i];
@@ -506,8 +527,7 @@ export function placeNails(hand, map, W = 1, H = 1) {
         T = { x: T.x + v.x * shift, y: T.y + v.y * shift };
       }
     }
-    // Nails turned sideways look narrower.
-    const w = fingerWid * f.nr * (0.6 + 0.4 * clamp01(Math.abs(facing) * 1.3));
+    const w = fingerWid * f.nr * turn;
     // The nail plate is roughly centred on the tip landmark; where the real
     // fingertip end was found in the frame, the nail is slid along the finger
     // so its free edge sits there (see fingertipEnd in live-fit.js).

@@ -2,6 +2,7 @@ import { DESIGNS, CATEGORIES, SHAPES, LENGTHS, EXTENSION_TYPES, EXTENSION_PRESET
 import { TextureCache, drawNailPreview } from './nail-render.js';
 import { HandTracker, placeNails, fitNailOutlines, FINGERS, JOIN } from './tracker.js';
 import { FrameSampler, measureHands, liveShade } from './live-fit.js';
+import { LiveCalibrator } from './live-calib.js';
 
 const $ = (id) => document.getElementById(id);
 const DPR = Math.min(2, window.devicePixelRatio || 1);
@@ -497,6 +498,10 @@ async function startCamera() {
 // on; showing the camera that much later, with landmarks interpolated to each
 // shown frame's own time, keeps the nails on the fingers instead of trailing them.
 const RING = 10;
+// Measures the real nails once (nail segmentation on one still frame) and then
+// places every live nail from that fit, like photo mode (see live-calib.js).
+const calib = new LiveCalibrator();
+calib.onFitted = (n) => toast(`Nails fitted to your hand (${n} of 5) ✓`);
 const ring = Array.from({ length: RING }, () => ({ cv: document.createElement('canvas'), t: -1 }));
 let ringHead = 0, shownT = 0, delayMs = 0;
 
@@ -527,6 +532,7 @@ function runCameraLoop() {
   let lastVideoTime = -1;
   for (const f of ring) f.t = -1;
   shownT = 0; delayMs = 0;
+  calib.reset();
 
   const step = () => {
     if (token !== loopToken) return;
@@ -540,6 +546,8 @@ function runCameraLoop() {
       const frame = frameAt(Math.max(shownT, now - delayMs));
       shownT = frame.t;
       const hands = tracker.handsAt(frame.t);   // landmarks at the moment this frame was taken
+      calib.update(frame.cv, hands, now);
+      calib.attach(hands);
       renderFrame(frame.cv, frame.cv.width, frame.cv.height, 'cover', mirror, hands, true);
 
       // hint when no hand is visible for a moment
@@ -549,7 +557,9 @@ function runCameraLoop() {
       fpsFrames++;
       if (now - fpsT0 > 500) {
         const track = tracker.detectMs ? ` · tracking ${Math.round(1000 / tracker.detectMs)}/s (${/CPU/.test(tracker.delegate) ? 'CPU' : 'GPU'})` : '';
-        $('fps').textContent = `${Math.round(fpsFrames * 1000 / (now - fpsT0))} fps${track}`;
+        const fit = calib.note ? ` · ${calib.note}`
+          : hands.length && !hands.some((h) => h.cal) ? ' · hold your hand open & still to fit nails' : '';
+        $('fps').textContent = `${Math.round(fpsFrames * 1000 / (now - fpsT0))} fps${track}${fit}`;
         $('fps').title = `Tracker: ${tracker.delegate}`;
         fpsFrames = 0; fpsT0 = now;
       }
