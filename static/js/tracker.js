@@ -6,7 +6,12 @@
 // interpolated, past the latest one projected forward by their velocity. The
 // camera view is shown slightly delayed (see displayDelayMs) so that almost every
 // frame falls between two detections and the nails stay glued to the fingers.
+// Live video normally goes further (see flow.js): optical flow follows the hand
+// on every camera frame, so the newest frame is shown with no delay and each
+// detection only corrects the flow's drift.
 // If workers are not usable, the same API runs detection on the main thread instead.
+
+import { HandFlow } from './flow.js';
 
 const VENDOR = new URL('../vendor/', import.meta.url).href;
 const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35';
@@ -86,9 +91,20 @@ const palmOf = (lms) => {
   return { c, size };
 };
 
+const CORR_TAU = 0.09;        // seconds over which a detection's correction of the flow is eased in
+
 class HandFilter {
-  constructor() { this.tracks = new Map(); this.nextId = 1; }
+  constructor(flow = null) { this.tracks = new Map(); this.nextId = 1; this.flow = flow; }
   reset() { this.tracks.clear(); }
+
+  /** A new camera frame (time t) is in the flow tracker: carry every hand onto it. */
+  onFrame(t) {
+    for (const tr of this.tracks.values()) {
+      if (!tr.flowPts || tr.flowT === t) continue;
+      tr.flowPts = this.flow.advance(tr.flowPts, tr.flowT);
+      tr.flowT = tr.flowPts ? t : null;
+    }
+  }
 
   update(rawHands, t) {
     // Greedy nearest matching between detections and live tracks.
@@ -134,6 +150,17 @@ class HandFilter {
       // Keep the previous detection: frames shown between the two are interpolated.
       tr.prev = tr.lms && t > tr.t ? { lms: tr.lms, t: tr.t } : tr.prev;
       Object.assign(tr, { lms: sm, t, seen: t, score: h.score, palm: p });
+      // Carry this detection (made on an older frame) forward to the newest
+      // frame by optical flow; ease out the jump from where the flow had the hand.
+      const fl = this.flow?.follow(sm, t);
+      const now = this.flow?.latestT;
+      if (fl) {
+        if (tr.flowPts && tr.flowT === now) {
+          const k = tr.corr ? Math.exp(-(now - tr.corr.t) / CORR_TAU) : 0;
+          tr.corr = { t: now, d: fl.map((q, i) => ({ x: tr.flowPts[i].x + (tr.corr ? tr.corr.d[i].x * k : 0) - q.x, y: tr.flowPts[i].y + (tr.corr ? tr.corr.d[i].y * k : 0) - q.y })) };
+        } else tr.corr = null;
+        tr.flowPts = fl; tr.flowT = now;
+      } else { tr.flowPts = null; tr.corr = null; }
     });
     for (const [key, tr] of this.tracks) {
       if (!usedK.has(key) && t - tr.seen > LOST_HOLD + LOST_FADE) this.tracks.delete(key);
@@ -153,7 +180,11 @@ class HandFilter {
       if (fade <= 0) continue;
       let lms = tr.lms;
       const pv = tr.prev;
-      if (pv && now < tr.t && now > pv.t - 0.05 && tr.t - pv.t < 0.5) {
+      if (tr.flowPts && Math.abs(now - tr.flowT) < 1e-4) {
+        // Optical flow has the hand on exactly this frame.
+        const k = tr.corr ? Math.exp(-(now - tr.corr.t) / CORR_TAU) : 0;
+        lms = tr.flowPts.map((q, i) => (k > 0.01 ? { x: q.x + tr.corr.d[i].x * k, y: q.y + tr.corr.d[i].y * k, z: q.z } : q));
+      } else if (pv && now < tr.t && now > pv.t - 0.05 && tr.t - pv.t < 0.5) {
         // Between the last two detections: interpolate (exact for steady motion).
         const a = clamp01((now - pv.t) / (tr.t - pv.t));
         lms = tr.lms.map((q, i) => {
@@ -216,7 +247,8 @@ class WorkerBackend {
       };
       this.worker.onerror = (e) => { clearTimeout(timer); reject(new Error(e.message || 'worker failed')); };
     });
-    this.worker.postMessage({ type: 'init', vendor: VENDOR, cdn: CDN, modelCdn: MODEL_CDN });
+    const prefer = /^(CPU|GPU)$/.test(this.prefer || '') ? this.prefer : 'GPU';
+    this.worker.postMessage({ type: 'init', vendor: VENDOR, cdn: CDN, modelCdn: MODEL_CDN, prefer });
     await ready;
   }
   send(type, bitmap, t) {
@@ -268,7 +300,9 @@ class MainThreadBackend {
 
 export class HandTracker {
   constructor() {
-    this.filter = new HandFilter();
+    // Optical flow between detections (?flow=0 turns it off, for comparison).
+    this.flow = new URLSearchParams(location.search).get('flow') === '0' ? null : new HandFlow();
+    this.filter = new HandFilter(this.flow);
     this.busy = false;
     this.backend = null;
     this.delegate = null;
@@ -283,7 +317,7 @@ export class HandTracker {
    * Capped so a slow device never shows a visibly late picture.
    */
   displayDelayMs() {
-    if (!this.detectMs) return 0;
+    if (!this.detectMs || this.flow) return 0;     // flow tracks the newest frame itself
     return Math.min(220, this.detectMs + (this.gapMs || this.detectMs) * 0.8);
   }
 
@@ -291,6 +325,7 @@ export class HandTracker {
     onStatus('Loading hand tracker…');
     try {
       const b = new WorkerBackend();
+      b.prefer = new URLSearchParams(location.search).get('delegate')?.toUpperCase();
       await b.init();
       this.backend = b;
       this.delegate = b.delegate + ' worker';
@@ -303,14 +338,16 @@ export class HandTracker {
     }
   }
 
-  reset() { this.filter.reset(); this.lastFrameMs = null; }
+  reset() { this.filter.reset(); this.flow?.reset(); this.lastFrameMs = null; }
 
   /**
    * Called once per camera frame. Starts a detection on this frame if the
    * detector is idle; never blocks waiting for it.
    */
   pump(video, nowMs) {
-    if (this.busy || !video.videoWidth) return;
+    if (!video.videoWidth) return;
+    if (this.flow) { this.flow.push(video, nowMs / 1000); this.filter.onFrame(nowMs / 1000); }
+    if (this.busy) return;
     this.busy = true;
     const sc = Math.min(1, DETECT_DIM / Math.max(video.videoWidth, video.videoHeight));
     const w = Math.round(video.videoWidth * sc), h = Math.round(video.videoHeight * sc);
