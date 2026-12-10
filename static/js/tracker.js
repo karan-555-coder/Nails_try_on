@@ -18,7 +18,7 @@ const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35';
 const MODEL_CDN = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task';
 const DETECT_DIM = 480;      // long side of the frame given to the detector (the model works at 224 px anyway; smaller = faster tracking)
 const MAX_LEAD = 0.06;       // max seconds of motion prediction (more overshoots and nails slide off)
-const LOST_FADE = 0.2;       // seconds to fade out a hand that stopped being detected
+const LOST_FADE = 0.25;      // seconds to fade out a hand that stopped being detected
 
 // tip, distal joint, knuckle joints (for curl), per-finger nail-width factor `k`
 // and nail length `nl` (fraction of the tip–DIP distance). k and nl were
@@ -82,7 +82,11 @@ class HandSmoother {
  * and size), not by MediaPipe's Left/Right label: that label flickers and two
  * hands can both be called "Right", which would make nails jump between hands.
  */
-const LOST_HOLD = 0.18;      // keep drawing a briefly-missed hand at full strength this long
+// A hand counts as lost after this many detections in a row missed it, not
+// after a fixed time: phones may detect only 3-5 times a second, and a time
+// limit made their hands (and nails) blink out between detections.
+const MISS_LOST = 2;
+const STALE = 1.5;           // seconds without any result for a hand (detector stalled): fade it anyway
 const FADE_IN = 0.12;        // seconds for a newly found hand's nails to fade in
 const palmOf = (lms) => {
   const ids = [0, 5, 9, 13, 17];
@@ -112,7 +116,7 @@ class HandFilter {
     const dets = rawHands.map((h) => ({ h, p: palmOf(h.lms) }));
     dets.forEach((d, di) => {
       for (const [key, tr] of this.tracks) {
-        if (t - tr.seen > LOST_HOLD + LOST_FADE) continue;
+        if (tr.lostT != null && t - tr.lostT > LOST_FADE) continue;
         const dist = Math.hypot(d.p.c.x - tr.palm.c.x, d.p.c.y - tr.palm.c.y);
         if (dist < Math.max(d.p.size, tr.palm.size) * 1.6) pairs.push({ dist, di, key });
       }
@@ -149,7 +153,7 @@ class HandFilter {
       }
       // Keep the previous detection: frames shown between the two are interpolated.
       tr.prev = tr.lms && t > tr.t ? { lms: tr.lms, t: tr.t } : tr.prev;
-      Object.assign(tr, { lms: sm, t, seen: t, score: h.score, palm: p });
+      Object.assign(tr, { lms: sm, t, seen: t, score: h.score, palm: p, misses: 0, lostT: null });
       // Carry this detection (made on an older frame) forward to the newest
       // frame by optical flow; ease out the jump from where the flow had the hand.
       const fl = this.flow?.follow(sm, t);
@@ -163,7 +167,10 @@ class HandFilter {
       } else { tr.flowPts = null; tr.corr = null; }
     });
     for (const [key, tr] of this.tracks) {
-      if (!usedK.has(key) && t - tr.seen > LOST_HOLD + LOST_FADE) this.tracks.delete(key);
+      if (usedK.has(key) || t <= tr.t) continue;
+      tr.misses = (tr.misses || 0) + 1;
+      if (tr.misses >= MISS_LOST && tr.lostT == null) tr.lostT = t;
+      if (tr.lostT != null && t - tr.lostT > LOST_FADE) this.tracks.delete(key);
     }
   }
 
@@ -172,9 +179,11 @@ class HandFilter {
     const out = [];
     for (const [key, tr] of this.tracks) {
       if (!tr.lms) continue;
-      const age = Math.max(0, now - tr.seen);
-      const lost = age > LOST_HOLD;
-      const fadeOut = lost ? clamp01(1 - (age - LOST_HOLD) / LOST_FADE) : 1;
+      const stale = now - tr.seen > STALE;
+      const lost = tr.lostT != null || stale;
+      const fadeOut = Math.min(
+        tr.lostT != null ? clamp01(1 - (now - tr.lostT) / LOST_FADE) : 1,
+        stale ? clamp01(1 - (now - tr.seen - STALE) / LOST_FADE) : 1);
       const fadeIn = clamp01((now - tr.born) / FADE_IN);
       const fade = fadeOut * (fadeIn * fadeIn * (3 - 2 * fadeIn));
       if (fade <= 0) continue;

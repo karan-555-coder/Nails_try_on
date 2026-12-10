@@ -209,6 +209,96 @@
     .icon-btn { width: 40px; height: 40px; }
     .topbar { gap: 6px; }
   }
+
+  /* ================= UI refresh ================= */
+  :root { --accent-2: #ff8ab3; --ok: #3ddc97; --radius: 16px; }
+  :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+  /* Slim, dark scrollbars; none at all on horizontal chip rows. */
+  .grid, .scroll { scrollbar-width: thin; scrollbar-color: #3a3a46 transparent; }
+  .grid::-webkit-scrollbar, .scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+  .grid::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb { background: #3a3a46; border-radius: 3px; }
+  .chips { scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); }
+  .chips::-webkit-scrollbar { display: none; }
+  @media (max-width: 860px) {
+    .grid { scrollbar-width: none; }
+    .grid::-webkit-scrollbar { display: none; }
+  }
+
+  /* Status pill: friendly guidance instead of frame-rate numbers. */
+  .status { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px 8px 12px; border-radius: 22px; font-size: 13px; font-weight: 600;
+    color: #f2f2f5; background: rgba(12,12,16,.62); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    max-width: calc(100vw - 200px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status::before { content: ""; flex: 0 0 8px; height: 8px; border-radius: 50%; background: #9a9aa8; }
+  .status.ok::before { background: var(--ok); box-shadow: 0 0 0 3px rgba(61,220,151,.25); }
+  .status.busy::before { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+  .status.hint::before { background: #ffc857; }
+  .status.debug { font-weight: 500; font-size: 12px; }
+  @keyframes pulse { 50% { opacity: .3; transform: scale(.7); } }
+
+  /* Compare: a labelled hold button. */
+  .pill-btn { height: 44px; padding: 0 16px 0 12px; border-radius: 22px; border: none; background: rgba(12,12,16,.62); color: #fff; font-weight: 600; font-size: 13px;
+    display: inline-flex; align-items: center; gap: 8px; cursor: pointer; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); touch-action: none; }
+  .pill-btn:active, .pill-btn.on { background: var(--accent); }
+
+  /* Shutter: save the look, like a camera app. */
+  .shutter { position: absolute; left: 50%; bottom: max(22px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 5;
+    width: 68px; height: 68px; border-radius: 50%; border: 4px solid rgba(255,255,255,.92); background: rgba(255,255,255,.18);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); cursor: pointer; padding: 0; transition: transform .12s; }
+  .shutter::after { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: #fff; transition: transform .12s, background .12s; }
+  .shutter:active::after { transform: scale(.86); background: var(--accent-2); }
+  .shutter:hover::after { background: #ffe3ee; }
+
+  /* Hand guide shown while no hand is in view. */
+  .guide { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    pointer-events: none; text-align: center; padding: 24px; animation: fadein .4s ease; }
+  .guide svg { width: min(38vw, 170px); height: auto; filter: drop-shadow(0 6px 24px rgba(0,0,0,.45)); animation: bob 2.4s ease-in-out infinite; }
+  .guide .gt { padding: 10px 16px; border-radius: 14px; background: rgba(12,12,16,.62); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    font-size: 15px; font-weight: 600; line-height: 1.35; }
+  .guide .gt small { display: block; font-weight: 500; font-size: 12.5px; color: #c9c9d4; margin-top: 2px; }
+  @keyframes bob { 50% { transform: translateY(-6px) rotate(-2deg); } }
+  @keyframes fadein { from { opacity: 0; } }
+
+  /* Toast: compact, with room for the status bar above it. */
+  #toast { border-radius: 22px; padding: 10px 18px; font-weight: 600; background: rgba(18,18,22,.94); box-shadow: 0 8px 30px rgba(0,0,0,.35); white-space: nowrap; }
+  @media (max-width: 480px) { #toast { white-space: normal; } }
+
+  /* Start screen. */
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 1.6px; text-transform: uppercase; color: var(--accent-2); margin-bottom: -10px; }
+  .hero { display: flex; align-items: flex-end; justify-content: center; height: 132px; margin-bottom: 4px; }
+  .hero canvas { width: 64px; height: 97px; margin: 0 -6px; transform-origin: 50% 160%; filter: drop-shadow(0 10px 18px rgba(0,0,0,.45)); animation: rise .7s cubic-bezier(.2,.8,.2,1) backwards; }
+  @keyframes rise { from { opacity: 0; translate: 0 24px; } }
+  .big-btn { transition: transform .12s, filter .12s; }
+  .big-btn:active { transform: scale(.98); }
+  .big-btn.primary { box-shadow: 0 10px 30px rgba(255,79,139,.35); }
+  .home-stats { display: grid; grid-template-columns: repeat(4, auto); gap: 10px 28px; }
+  .home-note { font-size: 12px; color: #7d7d8a; max-width: 380px; }
+
+  /* Catalog polish. */
+  .card { border-radius: 14px; }
+  .card.selected { background: #2a1a22; }
+  .tab { transition: color .15s, border-color .15s; }
+  .sel-name { font-size: 15px; }
+  #randomBtn { border-radius: 18px; padding: 8px 12px; }
+
+  @media (max-width: 860px) {
+    .home-stats { grid-template-columns: repeat(2, minmax(120px, auto)); }
+    .status { max-width: calc(100vw - 180px); font-size: 12.5px; }
+    /* Shutter sits just above the catalog sheet. */
+    .shutter { bottom: 16px; width: 62px; height: 62px; }
+    .pill-btn .lbl { display: none; }
+    .seg .chip { padding: 9px 4px; white-space: nowrap; font-size: 12.5px; }
+    .pill-btn { width: 44px; padding: 0; justify-content: center; }
+    .hero { height: 112px; }
+    .hero canvas { width: 54px; height: 82px; }
+  }
+  @media (max-height: 560px) and (orientation: landscape) {
+    .hero { display: none; }
+    .shutter { width: 54px; height: 54px; bottom: 12px; }
+    .guide svg { width: 110px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .guide svg, .hero canvas, .status.busy::before { animation: none; }
+  }
 </style>
 </head>
 <body>
@@ -220,24 +310,45 @@
       <button class="icon-btn hidden" id="backBtn" title="Back" aria-label="Back">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
       </button>
-      <span class="chip-stat hidden" id="fps"></span>
+      <span class="status hidden" id="fps" role="status" aria-live="polite"></span>
       <div class="spacer"></div>
-      <button class="icon-btn hidden" id="compareBtn" title="Hold to see bare nails" aria-label="Hold to compare">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg>
+      <button class="pill-btn hidden" id="compareBtn" title="Hold to see your bare nails" aria-label="Hold to see your bare nails">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg>
+        <span class="lbl">Hold: before</span>
       </button>
       <button class="icon-btn hidden" id="switchBtn" title="Switch camera" aria-label="Switch camera">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16V4m0 0L3 8m4-4l4 4"/><path d="M17 8v12m0 0l4-4m-4 4l-4-4"/></svg>
       </button>
-      <button class="icon-btn hidden" id="snapBtn" title="Save photo" aria-label="Save photo">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      </button>
     </div>
 
-    <div class="hint hidden" id="hint">Show the back of your hand to the camera, fingers spread</div>
+    <button class="shutter hidden" id="snapBtn" title="Save this look as a photo" aria-label="Save this look as a photo"></button>
+
+    <div class="guide hidden" id="hint">
+      <svg viewBox="0 0 120 150" aria-hidden="true">
+        <g fill="#fff" opacity=".55">
+          <rect x="30" y="66" width="64" height="70" rx="22"/>
+          <rect x="31" y="22" width="16" height="62" rx="8"/>
+          <rect x="50" y="10" width="17" height="70" rx="8.5"/>
+          <rect x="70" y="18" width="16" height="64" rx="8"/>
+          <rect x="88" y="38" width="14" height="50" rx="7" transform="rotate(10 95 63)"/>
+          <rect x="10" y="66" width="16" height="48" rx="8" transform="rotate(-38 18 100)"/>
+        </g>
+        <g fill="#ff4f8b">
+          <rect x="34" y="24" width="10" height="13" rx="5"/>
+          <rect x="53.5" y="12" width="10" height="14" rx="5"/>
+          <rect x="73" y="20" width="10" height="13" rx="5"/>
+          <rect x="90.5" y="40" width="9" height="12" rx="4.5" transform="rotate(10 95 63)"/>
+          <rect x="13" y="68" width="10" height="12" rx="5" transform="rotate(-38 18 100)"/>
+        </g>
+      </svg>
+      <div class="gt">Show the back of your hand<small>Fingers spread · good light · hold still for a second</small></div>
+    </div>
 
     <div id="home">
+      <div class="hero" id="hero" aria-hidden="true"></div>
+      <div class="eyebrow">Live AR nail try-on</div>
       <h1>Virtual Nail Studio</h1>
-      <p>Try on nail art and extensions live on your own hand. Tracking runs on your device, so the nails follow your fingers smoothly in real time.</p>
+      <p>Try nail art, shapes and extensions on your own hand: live with your camera, or on a photo.</p>
       <div class="home-actions">
         <button class="big-btn primary" id="startBtn">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -250,6 +361,7 @@
         <button class="big-btn" id="sampleBtn">Try a sample hand</button>
       </div>
       <div class="home-stats" id="homeStats"></div>
+      <div class="home-note">Tip: hold the back of your hand open and still for a second, and the nails are fitted to your real nails.</div>
     </div>
 
     <div id="loading"><div class="spinner"></div><div id="loadingText">Loading…</div></div>

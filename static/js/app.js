@@ -5,10 +5,13 @@ import { FrameSampler, measureHands, liveShade } from './live-fit.js';
 import { LiveCalibrator } from './live-calib.js';
 
 const $ = (id) => document.getElementById(id);
-const DPR = Math.min(2, window.devicePixelRatio || 1);
 // iPadOS reports itself as a Mac; tell it apart by its touch screen.
 const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
   (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+// Phones: a slightly lower drawing resolution leaves GPU time for hand tracking.
+const DPR = Math.min(isMobile ? 1.5 : 2, window.devicePixelRatio || 1);
+// ?debug=1 shows frame rate and tracking speed in the status pill.
+const DEBUG = new URLSearchParams(location.search).has('debug');
 const narrow = () => window.matchMedia('(max-width: 860px)').matches;
 
 // ---------------------------------------------------------------- state
@@ -501,7 +504,7 @@ const RING = 10;
 // Measures the real nails once (nail segmentation on one still frame) and then
 // places every live nail from that fit, like photo mode (see live-calib.js).
 const calib = new LiveCalibrator();
-calib.onFitted = (n) => toast(`Nails fitted to your hand (${n} of 5) ✓`);
+calib.onFitted = (n) => toast(n === 5 ? '✓ Nails fitted to your real nails' : `✓ ${n} of 5 nails fitted`);
 const ring = Array.from({ length: RING }, () => ({ cv: document.createElement('canvas'), t: -1 }));
 let ringHead = 0, shownT = 0, delayMs = 0;
 
@@ -550,16 +553,24 @@ function runCameraLoop() {
       calib.attach(hands);
       renderFrame(frame.cv, frame.cv.width, frame.cv.height, 'cover', mirror, hands, true);
 
-      // hint when no hand is visible for a moment
+      // Hand guide while no hand is in view (after a moment, so it doesn't flash).
       if (hands.length) noHandSince = null; else noHandSince ??= now;
-      $('hint').classList.toggle('hidden', !(noHandSince && now - noHandSince > 1200));
+      $('hint').classList.toggle('hidden', !(noHandSince && now - noHandSince > 700));
 
       fpsFrames++;
       if (now - fpsT0 > 500) {
-        const track = tracker.detectMs ? ` · tracking ${Math.round(1000 / tracker.detectMs)}/s (${/CPU/.test(tracker.delegate) ? 'CPU' : 'GPU'})` : '';
-        const fit = calib.note ? ` · ${calib.note}`
-          : hands.length && !hands.some((h) => h.cal) ? ' · hold your hand open & still to fit nails' : '';
-        $('fps').textContent = `${Math.round(fpsFrames * 1000 / (now - fpsT0))} fps${track}${fit}`;
+        // Tell the user what to do next, not how fast the tracker is.
+        let text = '', kind = '';
+        if (!hands.length) text = '';
+        else if (calib.note) { text = 'Fitting to your nails…'; kind = 'busy'; }
+        else if (hands.some((h) => h.cal)) { text = 'Fitted to your nails'; kind = 'ok'; }
+        else { text = 'Hold still to fit your nails'; kind = 'hint'; }
+        if (DEBUG) {
+          const track = tracker.detectMs ? ` · tracking ${Math.round(1000 / tracker.detectMs)}/s (${/CPU/.test(tracker.delegate) ? 'CPU' : 'GPU'})` : '';
+          text = `${Math.round(fpsFrames * 1000 / (now - fpsT0))} fps${track}${text ? ' · ' + text : ''}`;
+          kind += ' debug';
+        }
+        setPill(text, kind);
         $('fps').title = `Tracker: ${tracker.delegate}`;
         fpsFrames = 0; fpsT0 = now;
       }
@@ -631,12 +642,18 @@ async function detectHandsRobust(cv) {
   return [];
 }
 
-function setStatus(text, ms = 0) {
+/** The status pill in the top bar; kind: '' | 'hint' | 'busy' | 'ok' (sets the dot colour). */
+function setPill(text, kind = '') {
   const el = $('fps');
-  el.textContent = text;
+  if (el.textContent !== text) el.textContent = text;
+  el.className = `status ${kind}`.trim();
   el.classList.toggle('hidden', !text);
+}
+
+function setStatus(text, ms = 0, kind = /…$/.test(text) ? 'busy' : 'ok') {
+  setPill(text, kind);
   clearTimeout(setStatus.t);
-  if (ms) setStatus.t = setTimeout(() => el.classList.add('hidden'), ms);
+  if (ms) setStatus.t = setTimeout(() => $('fps').classList.add('hidden'), ms);
 }
 
 async function openPhoto(src) {
@@ -684,7 +701,7 @@ async function refineWithNailOutlines(p) {
   }
   if (photo !== p) return;
   renderPhoto();
-  setStatus(fitted ? `Fitted to ${fitted} nail${fitted > 1 ? 's' : ''} · tap a finger to add/remove` : 'Estimated nail positions · tap a finger to add/remove', 6000);
+  setStatus(fitted ? `Fitted to ${fitted} nail${fitted > 1 ? 's' : ''} · tap a finger to add/remove` : 'Estimated fit · tap a finger to add/remove', 6000, fitted ? 'ok' : 'hint');
 }
 
 /** Separable box blur of a w x h float map, radius r, in place (two passes ≈ gaussian). */
@@ -1157,8 +1174,27 @@ window.addEventListener('orientationchange', () => setTimeout(resizeStage, 250))
 
 const cmp = $('compareBtn');
 const setCompare = (v) => { state.compare = v; requestRender(); };
-cmp.addEventListener('pointerdown', () => setCompare(true));
-['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => cmp.addEventListener(ev, () => setCompare(false)));
+cmp.addEventListener('pointerdown', () => { cmp.classList.add('on'); setCompare(true); });
+['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => cmp.addEventListener(ev, () => { cmp.classList.remove('on'); setCompare(false); }));
+cmp.addEventListener('contextmenu', (e) => e.preventDefault());   // long-press on phones
+
+// Start screen: a fan of nails in a few eye-catching designs.
+{
+  const hero = $('hero');
+  const picks = ['frenchClassic', 'chrome', 'leopard', 'aurora', 'glitter'];
+  const pool = picks.map((a) => DESIGNS.find((d) => d.art === a || d.id.includes(a))).filter(Boolean);
+  while (pool.length < 5) pool.push(DESIGNS[Math.floor(Math.random() * DESIGNS.length)]);
+  const shapes = ['almond', 'coffin', 'stiletto', 'square', 'oval'];
+  pool.slice(0, 5).forEach((d, i) => {
+    const c = document.createElement('canvas');
+    c.width = 108; c.height = 164;
+    c.style.rotate = `${(i - 2) * 11}deg`;
+    c.style.animationDelay = `${i * 70}ms`;
+    const shape = SHAPES.find((sh) => sh.id === shapes[i]) || state.shape;
+    drawNailPreview(c, d, shape.id, LENGTHS[Math.min(LENGTHS.length - 1, 2)].ext, state.extType);
+    hero.appendChild(c);
+  });
+}
 
 // ---------------------------------------------------------------- boot
 
