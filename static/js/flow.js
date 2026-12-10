@@ -11,8 +11,8 @@
 // mostly as a whole, and textureless points can't drift off on their own),
 // then adds each point's own well-measured deviation (fingers bending).
 
-const FW = 240;              // width of the grey copy
-const LEVELS = 3;            // pyramid levels (240, 120, 60 px): handles ~20 px of motion per frame
+const FW = 320;              // width of the grey copy (finer than 240: steadier, more precise points)
+const LEVELS = 4;            // pyramid levels (320 .. 40 px): handles ~40 px of motion per frame, i.e. a fast-moving hand
 const R = 5;                 // window radius (11 x 11)
 const ITERS = 8;
 const KEEP = 14;             // frames kept (covers a slow detection's latency)

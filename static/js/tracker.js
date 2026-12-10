@@ -16,7 +16,10 @@ import { HandFlow } from './flow.js';
 const VENDOR = new URL('../vendor/', import.meta.url).href;
 const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35';
 const MODEL_CDN = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task';
-const DETECT_DIM = 480;      // long side of the frame given to the detector (the model works at 224 px anyway; smaller = faster tracking)
+// Long side of the frame given to the detector. The landmark model crops the hand
+// out of this frame, so a hand held a little away from the camera is only a few
+// dozen pixels at 480 and its landmarks get coarse; 640 keeps them precise.
+const DETECT_DIM = 640;
 const MAX_LEAD = 0.06;       // max seconds of motion prediction (more overshoots and nails slide off)
 const LOST_FADE = 0.25;      // seconds to fade out a hand that stopped being detected
 
@@ -48,6 +51,9 @@ const alpha = (cutoff, dt) => 1 / (1 + 1 / (2 * Math.PI * cutoff * dt));
 
 class OneEuro {
   constructor(minCutoff, beta, dCutoff = 1.0) {
+    this.init(minCutoff, beta, dCutoff);
+  }
+  init(minCutoff, beta, dCutoff) {
     Object.assign(this, { minCutoff, beta, dCutoff });
     this.x = new LowPass(); this.dx = new LowPass(); this.lastT = null;
   }
@@ -63,8 +69,14 @@ class OneEuro {
 }
 
 class HandSmoother {
-  constructor() {
-    this.f = Array.from({ length: 21 * 3 }, (_, i) => (i % 3 === 2 ? new OneEuro(0.8, 1.5) : new OneEuro(1.2, 20)));
+  constructor(out = false) {
+    // Detections (~10-30/s): steady when still. Output (every camera frame, after
+    // optical flow): only a light touch, and the speed estimate reacts within a
+    // frame or two (dCutoff 4) so the filter opens up as soon as the hand moves
+    // instead of trailing it for the first part of every movement.
+    this.f = Array.from({ length: 21 * 3 }, (_, i) => (i % 3 === 2
+      ? new OneEuro(0.8, 1.5)
+      : out ? new OneEuro(4.0, 40, 4.0) : new OneEuro(1.2, 20)));
   }
   apply(lms, t) {
     return lms.map((p, i) => ({
@@ -95,7 +107,13 @@ const palmOf = (lms) => {
   return { c, size };
 };
 
-const CORR_TAU = 0.09;        // seconds over which a detection's correction of the flow is eased in
+// A detection's correction of the flow is eased in per point: small differences
+// are mostly detector noise and fade in slowly (no jitter); large ones mean the
+// flow drifted, and are taken almost at once (no visible "swimming" back).
+const CORR_SLOW = 0.12, CORR_FAST = 0.03;   // seconds
+const FUSE_MIN = 0.25;        // share of a small detection difference taken at once (see update)
+const corrTau = (off, size) => CORR_SLOW + (CORR_FAST - CORR_SLOW) * smoothstep(0.02, 0.1, off / size);
+const corrK = (c, now, i) => (c ? Math.exp(-(now - c.t) / c.tau[i]) : 0);
 
 class HandFilter {
   constructor(flow = null) { this.tracks = new Map(); this.nextId = 1; this.flow = flow; }
@@ -156,14 +174,32 @@ class HandFilter {
       Object.assign(tr, { lms: sm, t, seen: t, score: h.score, palm: p, misses: 0, lostT: null });
       // Carry this detection (made on an older frame) forward to the newest
       // frame by optical flow; ease out the jump from where the flow had the hand.
-      const fl = this.flow?.follow(sm, t);
+      // The raw landmarks are followed, not the smoothed ones: smoothing at the
+      // detection rate made this anchor trail a moving hand by up to ~100 ms. The
+      // output is smoothed once per camera frame instead (see at()).
+      const fl = this.flow?.follow(h.lms.map((q, i) => ({ x: q.x, y: q.y, z: sm[i].z })), t);
       const now = this.flow?.latestT;
       if (fl) {
         if (tr.flowPts && tr.flowT === now) {
-          const k = tr.corr ? Math.exp(-(now - tr.corr.t) / CORR_TAU) : 0;
-          tr.corr = { t: now, d: fl.map((q, i) => ({ x: tr.flowPts[i].x + (tr.corr ? tr.corr.d[i].x * k : 0) - q.x, y: tr.flowPts[i].y + (tr.corr ? tr.corr.d[i].y * k : 0) - q.y })) };
-        } else tr.corr = null;
-        tr.flowPts = fl; tr.flowT = now;
+          // Fuse instead of replacing: the flow already carries the hand's motion,
+          // so a detection that differs by a little (detector noise) only nudges
+          // each point, while a big difference (flow drift, a finger bending) is
+          // taken in full. Noise is filtered without any lag behind the motion.
+          const c = tr.corr;
+          const shown = tr.flowPts.map((q, i) => {
+            const k = corrK(c, now, i);
+            return { x: q.x + (c ? c.d[i].x * k : 0), y: q.y + (c ? c.d[i].y * k : 0) };
+          });
+          const target = fl.map((q, i) => {
+            const dx = q.x - shown[i].x, dy = q.y - shown[i].y;
+            const g = FUSE_MIN + (1 - FUSE_MIN) * smoothstep(0.03, 0.12, Math.hypot(dx, dy) / p.size);
+            return { x: shown[i].x + dx * g, y: shown[i].y + dy * g, z: q.z };
+          });
+          // The step from what is shown to the new estimate is eased in, not jumped.
+          const d = shown.map((s, i) => ({ x: s.x - target[i].x, y: s.y - target[i].y }));
+          tr.corr = { t: now, d, tau: d.map((o) => corrTau(Math.hypot(o.x, o.y), p.size)) };
+          tr.flowPts = target; tr.flowT = now;
+        } else { tr.corr = null; tr.flowPts = fl; tr.flowT = now; }
       } else { tr.flowPts = null; tr.corr = null; }
     });
     for (const [key, tr] of this.tracks) {
@@ -172,6 +208,16 @@ class HandFilter {
       if (tr.misses >= MISS_LOST && tr.lostT == null) tr.lostT = t;
       if (tr.lostT != null && t - tr.lostT > LOST_FADE) this.tracks.delete(key);
     }
+  }
+
+  /** Light per-frame smoothing of a hand's shown landmarks (once per frame time). */
+  smoothOut(tr, lms, now) {
+    if (tr.outT === now && tr.outLms) return tr.outLms;
+    // Fresh filter after a gap (flow lost for a while) so it never slides in from an old place.
+    if (!tr.out || now < tr.outT || now - tr.outT > 0.15) tr.out = new HandSmoother(true);
+    tr.outLms = tr.out.apply(lms, now);
+    tr.outT = now;
+    return tr.outLms;
   }
 
   /** Hands as they should look at time `now` (seconds). */
@@ -191,8 +237,11 @@ class HandFilter {
       const pv = tr.prev;
       if (tr.flowPts && Math.abs(now - tr.flowT) < 1e-4) {
         // Optical flow has the hand on exactly this frame.
-        const k = tr.corr ? Math.exp(-(now - tr.corr.t) / CORR_TAU) : 0;
-        lms = tr.flowPts.map((q, i) => (k > 0.01 ? { x: q.x + tr.corr.d[i].x * k, y: q.y + tr.corr.d[i].y * k, z: q.z } : q));
+        lms = tr.flowPts.map((q, i) => {
+          const k = corrK(tr.corr, now, i);
+          return k > 0.01 ? { x: q.x + tr.corr.d[i].x * k, y: q.y + tr.corr.d[i].y * k, z: q.z } : q;
+        });
+        lms = this.smoothOut(tr, lms, now);
       } else if (pv && now < tr.t && now > pv.t - 0.05 && tr.t - pv.t < 0.5) {
         // Between the last two detections: interpolate (exact for steady motion).
         const a = clamp01((now - pv.t) / (tr.t - pv.t));
@@ -361,7 +410,7 @@ export class HandTracker {
     const sc = Math.min(1, DETECT_DIM / Math.max(video.videoWidth, video.videoHeight));
     const w = Math.round(video.videoWidth * sc), h = Math.round(video.videoHeight * sc);
     const t0 = performance.now();
-    createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' })
+    createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' })
       .then((bmp) => this.backend.detectVideo(bmp, nowMs))
       .then((hands) => {
         this.filter.update(hands, nowMs / 1000);

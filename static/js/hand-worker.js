@@ -92,15 +92,21 @@ async function handle(msg) {
       await setMode('VIDEO');
       // One hand in view: the single-hand model (fast). Every PROBE_MS, or while two
       // hands are in view, the two-hand model, which also finds a newly raised hand.
-      const probe = !single || twoMode || msg.t - lastProbe > PROBE_MS;
       let hands;
-      if (probe) {
+      if (!single || twoMode) {
         hands = pack(landmarker.detectForVideo(msg.bitmap, msg.t));
-        if (!twoMode) lastProbe = msg.t;
-        if (hands.length >= 2) { twoMode = true; missFrames = 0; }
-        else if (twoMode && ++missFrames > 20) { twoMode = false; lastProbe = msg.t; }
+        if (hands.length >= 2) missFrames = 0;
+        else if (single && ++missFrames > 20) { twoMode = false; lastProbe = msg.t; }
       } else {
+        // The single-hand model's landmarks are always the ones shown while one
+        // hand is in view: mixing in the other model's slightly different answer
+        // every probe made the nails jump a little about once a second.
         hands = pack(single.detectForVideo(msg.bitmap, msg.t));
+        if (msg.t - lastProbe > PROBE_MS) {
+          lastProbe = msg.t;
+          const both = pack(landmarker.detectForVideo(msg.bitmap, msg.t));
+          if (both.length >= 2) { hands = both; twoMode = true; missFrames = 0; }
+        }
       }
       msg.bitmap.close();
       self.postMessage({ type: 'result', id: msg.id, t: msg.t, hands });
